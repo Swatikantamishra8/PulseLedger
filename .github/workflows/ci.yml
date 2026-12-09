@@ -1,0 +1,53 @@
+name: PulseLedger CI
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+jobs:
+  java-test:
+    name: Java 21 Ingestion Tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ingestion-java
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+          cache: maven
+
+      - name: Run Maven unit & integration tests
+        run: mvn -B test
+
+  analytics-test:
+    name: DuckDB & dbt Analytics Tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: analytics-olap
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: analytics-olap/requirements.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run pytest suite
+        run: pytest -v

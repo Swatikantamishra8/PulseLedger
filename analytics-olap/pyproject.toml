@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools>=65.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pulseledger-analytics"
+version = "0.1.0"
+description = "Embedded DuckDB + dbt OLAP and anomaly detection engine for PulseLedger"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

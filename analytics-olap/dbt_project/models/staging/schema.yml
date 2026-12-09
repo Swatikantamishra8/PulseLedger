@@ -1,0 +1,24 @@
+version: 2
+
+models:
+  - name: stg_events
+    description: "Zero-copy staging view reading Hive-partitioned NDJSON files directly from the lakehouse"
+    columns:
+      - name: event_id
+        tests:
+          - not_null
+      - name: source
+        tests:
+          - not_null
+      - name: event_type
+        tests:
+          - not_null
+      - name: value
+        tests:
+          - not_null
+      - name: event_ts
+        tests:
+          - not_null
+      - name: dt
+        tests:
+          - not_null

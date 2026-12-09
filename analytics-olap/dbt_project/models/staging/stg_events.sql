@@ -1,0 +1,19 @@
+{{ config(materialized='view') }}
+
+{% set lake_dir = env_var('PULSELEDGER_LAKE_DIR', '../../data/lake') | replace('\\', '/') %}
+
+SELECT
+    CAST(event_id AS VARCHAR) AS event_id,
+    CAST(source AS VARCHAR) AS source,
+    CAST(event_type AS VARCHAR) AS event_type,
+    CAST(value AS DOUBLE) AS value,
+    CAST(timestamp AS TIMESTAMPTZ) AS event_ts,
+    CAST(ingested_at AS TIMESTAMPTZ) AS ingested_ts,
+    DATE_TRUNC('hour', CAST(timestamp AS TIMESTAMPTZ)) AS event_hour,
+    CAST(dt AS DATE) AS dt
+FROM read_json(
+    '{{ lake_dir }}/**/*.json',
+    format = 'newline_delimited',
+    hive_partitioning = true,
+    union_by_name = true
+)

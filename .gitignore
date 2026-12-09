@@ -1,0 +1,47 @@
+# Java / Maven
+ingestion-java/target/
+ingestion-java/.mvn/wrapper/maven-wrapper.jar
+*.class
+*.jar
+*.war
+*.ear
+*.log
+.idea/
+*.iml
+.classpath
+.project
+.settings/
+
+# Python / Analytics / Dashboard
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+dist/
+build/
+.venv/
+venv/
+ENV/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# dbt & DuckDB runtime artifacts
+analytics-olap/dbt_project/target/
+analytics-olap/dbt_project/dbt_packages/
+analytics-olap/dbt_project/logs/
+analytics-olap/dbt_project/.user.yml
+*.duckdb
+*.duckdb.wal
+*.duckdb.tmp
+
+# Runtime lakehouse data (keep directory marker)
+data/lake/*
+!data/lake/.gitkeep
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+.vscode/
+*.swp

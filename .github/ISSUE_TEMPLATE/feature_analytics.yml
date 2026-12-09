@@ -1,0 +1,19 @@
+name: "[Track: Data Analytics] Feature / Enhancement"
+description: Propose or claim a DuckDB, dbt, anomaly detection, or dashboard task
+title: "[Track: Data Analytics] "
+labels: ["track:analytics", "enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: Describe the OLAP model, SQL query, statistical detector, or dashboard visualization.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance Criteria
+      description: Checklist of deliverables, dbt tests, and pytest coverage required.
+    validations:
+      required: true

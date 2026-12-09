@@ -1,0 +1,19 @@
+name: "[Track: Java] Feature / Enhancement"
+description: Propose or claim a Java 21 Virtual Threads ingestion task
+title: "[Track: Java] "
+labels: ["track:java", "enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: Describe the Java ingestion feature or optimization.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance Criteria
+      description: Checklist of deliverables and JUnit 5 tests required.
+    validations:
+      required: true

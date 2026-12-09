@@ -1,0 +1,16 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: pulseledger-ingestion
+  threads:
+    virtual:
+      enabled: true
+
+pulseledger:
+  ingestion:
+    lake-dir: ${PULSELEDGER_LAKE_DIR:../data/lake}
+    buffer-capacity: ${PULSELEDGER_BUFFER_CAPACITY:10000}
+    batch-size: ${PULSELEDGER_BATCH_SIZE:250}
+    flush-interval-ms: ${PULSELEDGER_FLUSH_INTERVAL_MS:1000}

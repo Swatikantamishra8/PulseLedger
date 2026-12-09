@@ -1,0 +1,38 @@
+name: Bug Report
+description: Report a bug in Java ingestion, DuckDB/dbt analytics, or the dashboard
+title: "[Bug]: "
+labels: ["bug", "triage"]
+body:
+  - type: dropdown
+    id: track
+    attributes:
+      label: Track / Component
+      options:
+        - "[Track: Java] ingestion-java"
+        - "[Track: Data Analytics] analytics-olap / dbt / DuckDB"
+        - "[Track: Dashboard] dashboard"
+        - "[Track: DevEx] Docker / Makefile / CI"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: Describe the bug
+      description: A clear and concise description of what happened vs. expected behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Run `make up`
+        2. Send payload to `POST /api/v1/events`
+        3. Observe error...
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, Java version (`java -version`), Python version, Docker version.

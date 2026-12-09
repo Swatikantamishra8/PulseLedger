@@ -1,0 +1,40 @@
+version: 2
+
+models:
+  - name: mart_hourly_metrics
+    description: "Hourly event aggregations per source and event_type"
+    columns:
+      - name: event_count
+        tests:
+          - not_null
+      - name: source
+        tests:
+          - not_null
+
+  - name: mart_daily_metrics
+    description: "Daily event KPIs including p95 and p99 quantiles"
+    columns:
+      - name: event_count
+        tests:
+          - not_null
+      - name: dt
+        tests:
+          - not_null
+
+  - name: mart_anomalies
+    description: "Statistical anomalies with |Z-score| > 2.5"
+    columns:
+      - name: event_id
+        tests:
+          - not_null
+      - name: z_score
+        tests:
+          - not_null
+      - name: severity
+        tests:
+          - accepted_values:
+              values: ["WARNING", "CRITICAL"]
+      - name: direction
+        tests:
+          - accepted_values:
+              values: ["SPIKE", "DROP"]

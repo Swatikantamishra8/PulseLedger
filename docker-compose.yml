@@ -1,0 +1,52 @@
+services:
+  ingestor:
+    build:
+      context: ./ingestion-java
+      dockerfile: Dockerfile
+    container_name: pulseledger-ingestor
+    ports:
+      - "8080:8080"
+    environment:
+      PULSELEDGER_LAKE_DIR: /app/data/lake
+      PULSELEDGER_BUFFER_CAPACITY: "10000"
+      PULSELEDGER_BATCH_SIZE: "250"
+      PULSELEDGER_FLUSH_INTERVAL_MS: "1000"
+    volumes:
+      - ./data/lake:/app/data/lake
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/health || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  analytics-dbt:
+    build:
+      context: ./analytics-olap
+      dockerfile: Dockerfile
+    container_name: pulseledger-analytics
+    depends_on:
+      ingestor:
+        condition: service_healthy
+    environment:
+      PULSELEDGER_LAKE_DIR: /app/data/lake
+      PULSELEDGER_DUCKDB_PATH: /app/data/pulseledger.duckdb
+    volumes:
+      - ./data:/app/data
+    command: ["python", "-m", "pulseledger_analytics.cli", "--lake-dir", "/app/data/lake"]
+
+  dashboard:
+    build:
+      context: .
+      dockerfile: dashboard/Dockerfile
+    container_name: pulseledger-dashboard
+    depends_on:
+      ingestor:
+        condition: service_healthy
+    ports:
+      - "8501:8501"
+    environment:
+      PULSELEDGER_LAKE_DIR: /app/data/lake
+      PULSELEDGER_INGESTOR_URL: http://ingestor:8080
+    volumes:
+      - ./data/lake:/app/data/lake:ro
+    command: ["streamlit", "run", "dashboard/app.py", "--server.port=8501", "--server.address=0.0.0.0"]
