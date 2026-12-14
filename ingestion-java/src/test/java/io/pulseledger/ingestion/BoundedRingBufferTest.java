@@ -1,11 +1,15 @@
-package io.pulseledger.ingestion.buffer;
+package io.pulseledger.ingestion;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.pulseledger.ingestion.buffer.BoundedRingBuffer;
+import io.pulseledger.ingestion.buffer.BoundedRingBuffer.OfferResult;
+import io.pulseledger.ingestion.model.OverflowPolicy;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import org.junit.jupiter.api.Test;
 
 class BoundedRingBufferTest {
@@ -28,6 +32,38 @@ class BoundedRingBufferTest {
         assertThat(buffer.offer("e5")).isTrue();
         assertThat(buffer.drainUpTo(10)).containsExactly("e3", "e4", "e5");
         assertThat(buffer.size()).isZero();
+    }
+
+    @Test
+    void dropOldestEvictsHeadWhenFull() {
+        BoundedRingBuffer<String> buffer = new BoundedRingBuffer<>(2, 2);
+
+        assertThat(buffer.offerWithPolicy("e1", OverflowPolicy.DROP_OLDEST, 10)).isEqualTo(OfferResult.ACCEPTED);
+        assertThat(buffer.offerWithPolicy("e2", OverflowPolicy.DROP_OLDEST, 10)).isEqualTo(OfferResult.ACCEPTED);
+        assertThat(buffer.offerWithPolicy("e3", OverflowPolicy.DROP_OLDEST, 10)).isEqualTo(OfferResult.DROPPED_OLDEST);
+
+        assertThat(buffer.drainUpTo(10)).containsExactly("e2", "e3");
+    }
+
+    @Test
+    void blockWithTimeoutUnblocksWhenDrainedAndRejectsOnTimeout() throws Exception {
+        BoundedRingBuffer<String> buffer = new BoundedRingBuffer<>(1, 1);
+        assertThat(buffer.offer("e1")).isTrue();
+
+        // Timeout expires if nobody drains
+        assertThat(buffer.offerWithPolicy("e2", OverflowPolicy.BLOCK_WITH_TIMEOUT, 40))
+                .isEqualTo(OfferResult.REJECTED);
+
+        // Unblocks when a consumer drains before timeout
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<OfferResult> future = executor.submit(
+                    () -> buffer.offerWithPolicy("e2", OverflowPolicy.BLOCK_WITH_TIMEOUT, 1000)
+            );
+            Thread.sleep(50);
+            assertThat(buffer.drainUpTo(1)).containsExactly("e1");
+            assertThat(future.get()).isEqualTo(OfferResult.ACCEPTED);
+            assertThat(buffer.drainUpTo(1)).containsExactly("e2");
+        }
     }
 
     @Test

@@ -6,21 +6,27 @@ import io.pulseledger.ingestion.model.EventPayload;
 import io.pulseledger.ingestion.model.HealthResponse;
 import io.pulseledger.ingestion.model.IngestResponse;
 import io.pulseledger.ingestion.model.MetricsResponse;
+import io.pulseledger.ingestion.model.OverflowPolicy;
+import io.pulseledger.ingestion.model.StorageFormat;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.actuate.observability.AutoConfigureObservability;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
+@AutoConfigureObservability
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 class IngestionControllerTest {
 
@@ -30,16 +36,18 @@ class IngestionControllerTest {
     @DynamicPropertySource
     static void overrideProperties(DynamicPropertyRegistry registry) {
         registry.add("pulseledger.ingestion.lake-dir", () -> tempLakeDir.toString());
+        registry.add("pulseledger.ingestion.dead-letter-dir", () -> tempLakeDir.resolve("_dead_letter").toString());
         registry.add("pulseledger.ingestion.buffer-capacity", () -> 100);
         registry.add("pulseledger.ingestion.batch-size", () -> 5);
         registry.add("pulseledger.ingestion.flush-interval-ms", () -> 150);
+        registry.add("pulseledger.ingestion.max-attributes-count", () -> 3);
     }
 
     @Autowired
     private TestRestTemplate restTemplate;
 
     @Test
-    void healthAndMetricsAndEventFlushEndToEnd() throws Exception {
+    void healthMetricsPrometheusAndEventFlushEndToEnd() throws Exception {
         ResponseEntity<HealthResponse> healthResp = restTemplate.getForEntity("/health", HealthResponse.class);
         assertThat(healthResp.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(healthResp.getBody()).isNotNull();
@@ -73,6 +81,13 @@ class IngestionControllerTest {
         assertThat(metricsResp.getBody()).isNotNull();
         assertThat(metricsResp.getBody().totalIngested()).isGreaterThanOrEqualTo(1);
         assertThat(metricsResp.getBody().totalFlushed()).isGreaterThanOrEqualTo(1);
+        assertThat(metricsResp.getBody().overflowPolicy()).isEqualTo(OverflowPolicy.REJECT_429);
+        assertThat(metricsResp.getBody().storageFormat()).isEqualTo(StorageFormat.NDJSON);
+
+        ResponseEntity<String> promResp = restTemplate.getForEntity("/actuator/prometheus", String.class);
+        assertThat(promResp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(promResp.getBody()).contains("pulseledger_ingest_accepted_total");
+        assertThat(promResp.getBody()).contains("pulseledger_buffer_depth");
 
         Path partitionDir = tempLakeDir.resolve("dt=2026-12-09");
         assertThat(partitionDir).isDirectory();
@@ -83,7 +98,7 @@ class IngestionControllerTest {
     }
 
     @Test
-    void invalidPayloadReturnsBadRequest() {
+    void invalidPayloadAndGuardrailViolationReturnProblemDetail() {
         EventPayload badPayload = new EventPayload(
                 "evt-bad",
                 "",
@@ -92,7 +107,30 @@ class IngestionControllerTest {
                 Instant.now(),
                 Map.of()
         );
-        ResponseEntity<String> resp = restTemplate.postForEntity("/api/v1/events", badPayload, String.class);
+        ResponseEntity<ProblemDetail> resp = restTemplate.postForEntity("/api/v1/events", badPayload, ProblemDetail.class);
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(resp.getBody()).isNotNull();
+        assertThat(resp.getBody().getProperties()).containsEntry("error_code", "INVALID_EVENT");
+
+        Map<String, Object> tooManyAttrs = new HashMap<>();
+        tooManyAttrs.put("k1", "v1");
+        tooManyAttrs.put("k2", "v2");
+        tooManyAttrs.put("k3", "v3");
+        tooManyAttrs.put("k4", "v4");
+
+        EventPayload oversizedAttrs = new EventPayload(
+                "evt-too-many-attrs",
+                "payments-api",
+                "latency_ms",
+                12.0,
+                Instant.now(),
+                tooManyAttrs
+        );
+        ResponseEntity<ProblemDetail> guardrailResp = restTemplate.postForEntity(
+                "/api/v1/events", oversizedAttrs, ProblemDetail.class
+        );
+        assertThat(guardrailResp.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(guardrailResp.getBody()).isNotNull();
+        assertThat(guardrailResp.getBody().getDetail()).contains("maxAttributesCount=3");
     }
 }

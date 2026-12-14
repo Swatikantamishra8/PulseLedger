@@ -8,9 +8,27 @@ spring:
     virtual:
       enabled: true
 
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+  metrics:
+    tags:
+      application: ${spring.application.name}
+
 pulseledger:
   ingestion:
     lake-dir: ${PULSELEDGER_LAKE_DIR:../data/lake}
     buffer-capacity: ${PULSELEDGER_BUFFER_CAPACITY:10000}
     batch-size: ${PULSELEDGER_BATCH_SIZE:250}
     flush-interval-ms: ${PULSELEDGER_FLUSH_INTERVAL_MS:1000}
+    storage-format: ${PULSELEDGER_STORAGE_FORMAT:NDJSON}
+    overflow-policy: ${PULSELEDGER_OVERFLOW_POLICY:REJECT_429}
+    offer-timeout-ms: ${PULSELEDGER_OFFER_TIMEOUT_MS:50}
+    dead-letter-dir: ${PULSELEDGER_DEAD_LETTER_DIR:../data/lake/_dead_letter}
+    max-source-length: ${PULSELEDGER_MAX_SOURCE_LENGTH:128}
+    max-event-type-length: ${PULSELEDGER_MAX_EVENT_TYPE_LENGTH:128}
+    max-attributes-count: ${PULSELEDGER_MAX_ATTRIBUTES_COUNT:32}
+    max-attribute-key-length: ${PULSELEDGER_MAX_ATTRIBUTE_KEY_LENGTH:64}
+    max-attribute-value-length: ${PULSELEDGER_MAX_ATTRIBUTE_VALUE_LENGTH:512}

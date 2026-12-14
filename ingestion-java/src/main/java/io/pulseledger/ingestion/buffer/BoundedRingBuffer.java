@@ -1,5 +1,6 @@
 package io.pulseledger.ingestion.buffer;
 
+import io.pulseledger.ingestion.model.OverflowPolicy;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -13,11 +14,18 @@ import java.util.concurrent.locks.ReentrantLock;
  */
 public class BoundedRingBuffer<T> {
 
+    public enum OfferResult {
+        ACCEPTED,
+        DROPPED_OLDEST,
+        REJECTED
+    }
+
     private final Object[] items;
     private final int capacity;
     private final int batchNotifyThreshold;
     private final ReentrantLock lock = new ReentrantLock();
     private final Condition flushTrigger = lock.newCondition();
+    private final Condition notFull = lock.newCondition();
 
     private int head = 0;
     private int tail = 0;
@@ -37,24 +45,67 @@ public class BoundedRingBuffer<T> {
     }
 
     /**
-     * Enqueues an item without blocking. Returns false if buffer is full or closed.
+     * Enqueues an item without blocking using REJECT_429 semantics. Returns false if full or closed.
      */
     public boolean offer(T item) {
+        return offerWithPolicy(item, OverflowPolicy.REJECT_429, 0L) != OfferResult.REJECTED;
+    }
+
+    /**
+     * Enqueues an item according to the configured overflow strategy.
+     */
+    public OfferResult offerWithPolicy(T item, OverflowPolicy policy, long timeoutMillis) {
         Objects.requireNonNull(item, "item must not be null");
+        OverflowPolicy effectivePolicy = (policy == null) ? OverflowPolicy.REJECT_429 : policy;
+
         lock.lock();
         try {
-            if (closed || count == capacity) {
-                return false;
+            if (closed) {
+                return OfferResult.REJECTED;
             }
-            items[tail] = item;
-            tail = (tail + 1) % capacity;
-            count++;
-            if (count >= batchNotifyThreshold) {
-                flushTrigger.signal();
+
+            if (count == capacity) {
+                switch (effectivePolicy) {
+                    case REJECT_429 -> {
+                        return OfferResult.REJECTED;
+                    }
+                    case DROP_OLDEST -> {
+                        items[head] = null;
+                        head = (head + 1) % capacity;
+                        count--;
+                        appendLocked(item);
+                        return OfferResult.DROPPED_OLDEST;
+                    }
+                    case BLOCK_WITH_TIMEOUT -> {
+                        long remainingNanos = TimeUnit.MILLISECONDS.toNanos(Math.max(1L, timeoutMillis));
+                        while (!closed && count == capacity && remainingNanos > 0L) {
+                            try {
+                                remainingNanos = notFull.awaitNanos(remainingNanos);
+                            } catch (InterruptedException ex) {
+                                Thread.currentThread().interrupt();
+                                return OfferResult.REJECTED;
+                            }
+                        }
+                        if (closed || count == capacity) {
+                            return OfferResult.REJECTED;
+                        }
+                    }
+                }
             }
-            return true;
+
+            appendLocked(item);
+            return OfferResult.ACCEPTED;
         } finally {
             lock.unlock();
+        }
+    }
+
+    private void appendLocked(T item) {
+        items[tail] = item;
+        tail = (tail + 1) % capacity;
+        count++;
+        if (count >= batchNotifyThreshold) {
+            flushTrigger.signal();
         }
     }
 
@@ -100,13 +151,14 @@ public class BoundedRingBuffer<T> {
     }
 
     /**
-     * Marks the buffer closed and wakes any waiting flusher thread so remaining items can drain.
+     * Marks the buffer closed and wakes any waiting flusher or producer threads.
      */
     public void close() {
         lock.lock();
         try {
             closed = true;
             flushTrigger.signalAll();
+            notFull.signalAll();
         } finally {
             lock.unlock();
         }
@@ -139,6 +191,9 @@ public class BoundedRingBuffer<T> {
             head = (head + 1) % capacity;
             count--;
             batch.add(item);
+        }
+        if (toDrain > 0) {
+            notFull.signalAll();
         }
         return batch;
     }
