@@ -21,7 +21,7 @@ import java.util.concurrent.atomic.AtomicLong;
 /**
  * Atomically persists event batches as Hive-partitioned NDJSON files under data/lake/dt=YYYY-MM-DD/.
  */
-public class PartitionedLakeWriter {
+public class PartitionedLakeWriter implements LakeWriter {
 
     private final Path lakeDir;
     private final ObjectMapper objectMapper;
@@ -41,22 +41,25 @@ public class PartitionedLakeWriter {
     }
 
     /**
-     * Groups a batch by UTC date partition and atomically writes one NDJSON file per partition.
-     *
-     * @return list of final committed partition file paths
+     * Groups events by UTC date partition in insertion order.
      */
+    public static Map<String, List<StoredEvent>> groupByPartition(List<StoredEvent> events) {
+        Map<String, List<StoredEvent>> byPartition = new LinkedHashMap<>();
+        for (StoredEvent event : events) {
+            String partition = partitionName(event.timestamp());
+            byPartition.computeIfAbsent(partition, ignored -> new ArrayList<>()).add(event);
+        }
+        return byPartition;
+    }
+
+    @Override
     public List<Path> writeBatch(List<StoredEvent> events) throws IOException {
         if (events == null || events.isEmpty()) {
             return List.of();
         }
         Files.createDirectories(lakeDir);
 
-        Map<String, List<StoredEvent>> byPartition = new LinkedHashMap<>();
-        for (StoredEvent event : events) {
-            String partition = partitionName(event.timestamp());
-            byPartition.computeIfAbsent(partition, ignored -> new ArrayList<>()).add(event);
-        }
-
+        Map<String, List<StoredEvent>> byPartition = groupByPartition(events);
         List<Path> writtenFiles = new ArrayList<>(byPartition.size());
         long epochMillis = System.currentTimeMillis();
 
@@ -76,14 +79,18 @@ public class PartitionedLakeWriter {
                 }
             }
 
-            try {
-                Files.move(tempFile, targetFile, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            } catch (AtomicMoveNotSupportedException ex) {
-                Files.move(tempFile, targetFile, StandardCopyOption.REPLACE_EXISTING);
-            }
+            atomicMove(tempFile, targetFile);
             writtenFiles.add(targetFile);
         }
 
         return writtenFiles;
+    }
+
+    static void atomicMove(Path tempFile, Path targetFile) throws IOException {
+        try {
+            Files.move(tempFile, targetFile, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } catch (AtomicMoveNotSupportedException ex) {
+            Files.move(tempFile, targetFile, StandardCopyOption.REPLACE_EXISTING);
+        }
     }
 }

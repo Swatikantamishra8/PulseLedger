@@ -6,8 +6,10 @@ import io.pulseledger.ingestion.model.IngestResponse;
 import io.pulseledger.ingestion.model.MetricsResponse;
 import io.pulseledger.ingestion.service.IngestionService;
 import jakarta.validation.Valid;
-import java.util.Map;
+import java.net.URI;
+import java.util.stream.Collectors;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -45,14 +47,32 @@ public class IngestionController {
     }
 
     @ExceptionHandler(IngestionService.BufferOverflowException.class)
-    public ResponseEntity<Map<String, Object>> handleOverflow(IngestionService.BufferOverflowException ex) {
-        return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
-                .body(Map.of("error", "BUFFER_OVERFLOW", "message", ex.getMessage()));
+    public ProblemDetail handleOverflow(IngestionService.BufferOverflowException ex) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.TOO_MANY_REQUESTS, ex.getMessage());
+        problem.setType(URI.create("https://pulseledger.io/errors/buffer-overflow"));
+        problem.setTitle("Ingestion Buffer Saturated");
+        problem.setProperty("error_code", "BUFFER_OVERFLOW");
+        return problem;
     }
 
-    @ExceptionHandler({IllegalArgumentException.class, MethodArgumentNotValidException.class})
-    public ResponseEntity<Map<String, Object>> handleBadRequest(Exception ex) {
-        return ResponseEntity.status(HttpStatus.BAD_REQUEST)
-                .body(Map.of("error", "INVALID_EVENT", "message", ex.getMessage()));
+    @ExceptionHandler(MethodArgumentNotValidException.class)
+    public ProblemDetail handleValidationError(MethodArgumentNotValidException ex) {
+        String detail = ex.getBindingResult().getFieldErrors().stream()
+                .map(err -> err.getField() + ": " + err.getDefaultMessage())
+                .collect(Collectors.joining("; "));
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, detail);
+        problem.setType(URI.create("https://pulseledger.io/errors/invalid-event"));
+        problem.setTitle("Event Payload Validation Failed");
+        problem.setProperty("error_code", "INVALID_EVENT");
+        return problem;
+    }
+
+    @ExceptionHandler(IllegalArgumentException.class)
+    public ProblemDetail handleIllegalArgument(IllegalArgumentException ex) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, ex.getMessage());
+        problem.setType(URI.create("https://pulseledger.io/errors/invalid-event"));
+        problem.setTitle("Event Payload Guardrail Violated");
+        problem.setProperty("error_code", "INVALID_EVENT");
+        return problem;
     }
 }
