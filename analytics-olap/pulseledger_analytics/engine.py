@@ -6,7 +6,76 @@ from pathlib import Path
 from typing import Any
 
 import duckdb
-import pandas as pd
+
+try:
+    import pandas as pd
+except (ImportError, OSError):
+    pd = None  # Fallback to pure-Python table when pandas native DLLs are unavailable
+
+
+class _RowProxy(dict):
+    """Dict row supporting subscript access."""
+
+
+class _IlocAccessor:
+    def __init__(self, rows: list[_RowProxy]) -> None:
+        self._rows = rows
+
+    def __getitem__(self, index: int) -> _RowProxy:
+        return self._rows[index]
+
+
+class _ColumnSeries:
+    def __init__(self, values: list[Any]) -> None:
+        self._values = values
+
+    def __eq__(self, other: Any) -> list[bool]:  # type: ignore[override]
+        return [v == other for v in self._values]
+
+
+class _FallbackDataFrame:
+    """Minimal pandas.DataFrame-compatible container using DuckDB fetchall() directly."""
+
+    def __init__(self, rows: list[dict[str, Any]], columns: list[str]) -> None:
+        self.columns = list(columns)
+        self._rows = [_RowProxy(r) for r in rows]
+
+    @property
+    def empty(self) -> bool:
+        return len(self._rows) == 0
+
+    @property
+    def iloc(self) -> _IlocAccessor:
+        return _IlocAccessor(self._rows)
+
+    def __len__(self) -> int:
+        return len(self._rows)
+
+    def __getitem__(self, key: Any) -> Any:
+        if isinstance(key, str):
+            return _ColumnSeries([r.get(key) for r in self._rows])
+        if isinstance(key, list):
+            filtered = [r for r, keep in zip(self._rows, key) if keep]
+            return _FallbackDataFrame(filtered, self.columns)
+        raise KeyError(key)
+
+    def head(self, n: int = 5) -> _FallbackDataFrame:
+        return _FallbackDataFrame(self._rows[:n], self.columns)
+
+    def to_string(self, index: bool = True) -> str:
+        if self.empty:
+            return f"Empty DataFrame\nColumns: {self.columns}"
+        lines = ["  ".join(self.columns)]
+        for idx, row in enumerate(self._rows):
+            prefix = f"{idx}  " if index else ""
+            lines.append(prefix + "  ".join(str(row.get(c, "")) for c in self.columns))
+        return "\n".join(lines)
+
+
+def _make_empty_frame(columns: list[str]) -> Any:
+    if pd is not None:
+        return pd.DataFrame(columns=columns)
+    return _FallbackDataFrame([], columns)
 
 
 class PulseLedgerAnalytics:
@@ -54,20 +123,36 @@ class PulseLedgerAnalytics:
         FROM {reader}
         """
 
-    def _query_df(self, sql_builder: Any, empty_columns: list[str]) -> pd.DataFrame:
+    def _query_df(self, sql_builder: Any, empty_columns: list[str]) -> Any:
         pattern, fmt = self._lake_glob()
         if pattern is None:
-            return pd.DataFrame(columns=empty_columns)
+            return _make_empty_frame(empty_columns)
 
         source_sql = self._source_relation_sql(pattern, fmt)
         query = sql_builder(source_sql)
         with duckdb.connect(self.db_path) as con:
-            return con.execute(query).fetchdf()
+            cur = con.execute(query)
+            if pd is not None:
+                return cur.fetchdf()
+            cols = [desc[0] for desc in (cur.description or [])]
+            rows = [dict(zip(cols, rec)) for rec in cur.fetchall()]
+            return _FallbackDataFrame(rows, cols)
 
     def summary_stats(self) -> dict[str, Any]:
         """Returns overall lakehouse row counts, partition dates, and time range."""
-        df = self._query_df(
-            lambda src: f"""
+        pattern, fmt = self._lake_glob()
+        if pattern is None:
+            return {
+                "total_events": 0,
+                "distinct_sources": 0,
+                "distinct_event_types": 0,
+                "partition_count": 0,
+                "earliest_event": None,
+                "latest_event": None,
+            }
+
+        src = self._source_relation_sql(pattern, fmt)
+        query = f"""
             WITH raw_events AS ({src})
             SELECT
                 COUNT(*) AS total_events,
@@ -77,10 +162,11 @@ class PulseLedgerAnalytics:
                 MIN(event_ts) AS earliest_event,
                 MAX(event_ts) AS latest_event
             FROM raw_events
-            """,
-            ["total_events", "distinct_sources", "distinct_event_types", "partition_count", "earliest_event", "latest_event"],
-        )
-        if df.empty or int(df.iloc[0]["total_events"]) == 0:
+        """
+        with duckdb.connect(self.db_path) as con:
+            row = con.execute(query).fetchone()
+
+        if row is None or int(row[0]) == 0:
             return {
                 "total_events": 0,
                 "distinct_sources": 0,
@@ -89,17 +175,16 @@ class PulseLedgerAnalytics:
                 "earliest_event": None,
                 "latest_event": None,
             }
-        row = df.iloc[0]
         return {
-            "total_events": int(row["total_events"]),
-            "distinct_sources": int(row["distinct_sources"]),
-            "distinct_event_types": int(row["distinct_event_types"]),
-            "partition_count": int(row["partition_count"]),
-            "earliest_event": str(row["earliest_event"]) if pd.notna(row["earliest_event"]) else None,
-            "latest_event": str(row["latest_event"]) if pd.notna(row["latest_event"]) else None,
+            "total_events": int(row[0]),
+            "distinct_sources": int(row[1]),
+            "distinct_event_types": int(row[2]),
+            "partition_count": int(row[3]),
+            "earliest_event": str(row[4]) if row[4] is not None else None,
+            "latest_event": str(row[5]) if row[5] is not None else None,
         }
 
-    def hourly_metrics(self) -> pd.DataFrame:
+    def hourly_metrics(self) -> Any:
         """Computes hourly KPIs grouped by (dt, event_hour, source, event_type)."""
         cols = [
             "dt",
@@ -112,6 +197,7 @@ class PulseLedgerAnalytics:
             "max_value",
             "stddev_value",
             "p95_value",
+            "p99_value",
         ]
         return self._query_df(
             lambda src: f"""
@@ -126,7 +212,8 @@ class PulseLedgerAnalytics:
                 MIN(value) AS min_value,
                 MAX(value) AS max_value,
                 ROUND(COALESCE(STDDEV_SAMP(value), 0.0), 4) AS stddev_value,
-                ROUND(QUANTILE_CONT(value, 0.95), 4) AS p95_value
+                ROUND(QUANTILE_CONT(value, 0.95), 4) AS p95_value,
+                ROUND(QUANTILE_CONT(value, 0.99), 4) AS p99_value
             FROM raw_events
             GROUP BY dt, event_hour, source, event_type
             ORDER BY event_hour DESC, source, event_type
@@ -134,7 +221,7 @@ class PulseLedgerAnalytics:
             cols,
         )
 
-    def daily_metrics(self) -> pd.DataFrame:
+    def daily_metrics(self) -> Any:
         """Computes daily KPIs grouped by (dt, source, event_type)."""
         cols = [
             "dt",
@@ -169,7 +256,12 @@ class PulseLedgerAnalytics:
             cols,
         )
 
-    def detect_anomalies(self, z_threshold: float = 2.5, min_samples: int = 3) -> pd.DataFrame:
+    def detect_anomalies(
+        self,
+        z_threshold: float = 2.5,
+        min_samples: int = 3,
+        window_hours: int | None = None,
+    ) -> Any:
         """Flags events with |Z-score| > z_threshold within each (source, event_type) cohort."""
         cols = [
             "event_id",
@@ -184,9 +276,18 @@ class PulseLedgerAnalytics:
             "direction",
             "severity",
         ]
+        window_filter = ""
+        if window_hours is not None and window_hours > 0:
+            window_filter = (
+                f"WHERE event_ts >= (SELECT MAX(event_ts) - INTERVAL '{int(window_hours)} hours' FROM all_events)"
+            )
         return self._query_df(
             lambda src: f"""
-            WITH raw_events AS ({src}),
+            WITH all_events AS ({src}),
+            raw_events AS (
+                SELECT * FROM all_events
+                {window_filter}
+            ),
             cohort_stats AS (
                 SELECT
                     source,
@@ -235,7 +336,7 @@ class PulseLedgerAnalytics:
             cols,
         )
 
-    def recent_events(self, limit: int = 50) -> pd.DataFrame:
+    def recent_events(self, limit: int = 50) -> Any:
         """Returns the most recent events from the lakehouse."""
         cols = ["event_id", "dt", "event_ts", "source", "event_type", "value"]
         return self._query_df(

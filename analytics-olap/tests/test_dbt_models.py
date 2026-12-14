@@ -9,37 +9,36 @@ from pathlib import Path
 import duckdb
 
 
-def test_dbt_run_and_test_against_lakehouse(tmp_path: Path) -> None:
-    lake_dir = tmp_path / "lake"
-    part_dir = lake_dir / "dt=2026-12-09"
-    part_dir.mkdir(parents=True, exist_ok=True)
+def _run_dbt(cmd: list[str], env: dict[str, str], dbt_project_dir: Path) -> None:
+    res = subprocess.run(
+        [*cmd, "--profiles-dir", str(dbt_project_dir), "--project-dir", str(dbt_project_dir)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, f"dbt {' '.join(cmd)} failed:\n{res.stdout}\n{res.stderr}"
 
-    records = [
+
+def test_dbt_incremental_run_and_test_across_partitions(tmp_path: Path) -> None:
+    lake_dir = tmp_path / "lake"
+    day1_dir = lake_dir / "dt=2026-12-08"
+    day1_dir.mkdir(parents=True, exist_ok=True)
+
+    day1_records = [
         {
-            "event_id": f"evt-{i}",
+            "event_id": f"evt-d1-{i}",
             "source": "edge-gateway",
             "event_type": "latency_ms",
             "value": 20.0 + (i % 2),
-            "timestamp": f"2026-12-09T03:{i:02d}:00Z",
-            "ingested_at": f"2026-12-09T03:{i:02d}:01Z",
+            "timestamp": f"2026-12-08T03:{i:02d}:00Z",
+            "ingested_at": f"2026-12-08T03:{i:02d}:01Z",
             "attributes": {"region": "eu-west-1"},
         }
-        for i in range(20)
+        for i in range(15)
     ]
-    records.append(
-        {
-            "event_id": "evt-anomaly",
-            "source": "edge-gateway",
-            "event_type": "latency_ms",
-            "value": 450.0,
-            "timestamp": "2026-12-09T03:25:00Z",
-            "ingested_at": "2026-12-09T03:25:01Z",
-            "attributes": {"region": "eu-west-1"},
-        }
-    )
-
-    with (part_dir / "events-dbt.json").open("w", encoding="utf-8") as fh:
-        for rec in records:
+    with (day1_dir / "events-d1.json").open("w", encoding="utf-8") as fh:
+        for rec in day1_records:
             fh.write(json.dumps(rec) + "\n")
 
     duckdb_path = tmp_path / "test_pulseledger.duckdb"
@@ -50,29 +49,54 @@ def test_dbt_run_and_test_against_lakehouse(tmp_path: Path) -> None:
     env["PULSELEDGER_DUCKDB_PATH"] = duckdb_path.as_posix()
 
     dbt_bin = Path(sys.executable).with_name("dbt.exe" if os.name == "nt" else "dbt")
-    dbt_cmd = [str(dbt_bin)] if dbt_bin.exists() else [sys.executable, "-m", "dbt.cli.main"]
+    dbt_base = [str(dbt_bin)] if dbt_bin.exists() else [sys.executable, "-m", "dbt.cli.main"]
 
-    run_res = subprocess.run(
-        [*dbt_cmd, "run", "--profiles-dir", str(dbt_project_dir), "--project-dir", str(dbt_project_dir)],
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert run_res.returncode == 0, f"dbt run failed:\n{run_res.stdout}\n{run_res.stderr}"
+    # Initial load: dt=2026-12-08
+    _run_dbt([*dbt_base, "run"], env, dbt_project_dir)
 
-    test_res = subprocess.run(
-        [*dbt_cmd, "test", "--profiles-dir", str(dbt_project_dir), "--project-dir", str(dbt_project_dir)],
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
+    # Incremental load: add dt=2026-12-09 with an anomaly spike
+    day2_dir = lake_dir / "dt=2026-12-09"
+    day2_dir.mkdir(parents=True, exist_ok=True)
+    day2_records = [
+        {
+            "event_id": f"evt-d2-{i}",
+            "source": "edge-gateway",
+            "event_type": "latency_ms",
+            "value": 21.0 + (i % 2),
+            "timestamp": f"2026-12-09T03:{i:02d}:00Z",
+            "ingested_at": f"2026-12-09T03:{i:02d}:01Z",
+            "attributes": {"region": "eu-west-1"},
+        }
+        for i in range(10)
+    ]
+    day2_records.append(
+        {
+            "event_id": "evt-anomaly",
+            "source": "edge-gateway",
+            "event_type": "latency_ms",
+            "value": 450.0,
+            "timestamp": "2026-12-09T03:25:00Z",
+            "ingested_at": "2026-12-09T03:25:01Z",
+            "attributes": {"region": "eu-west-1"},
+        }
     )
-    assert test_res.returncode == 0, f"dbt test failed:\n{test_res.stdout}\n{test_res.stderr}"
+    with (day2_dir / "events-d2.json").open("w", encoding="utf-8") as fh:
+        for rec in day2_records:
+            fh.write(json.dumps(rec) + "\n")
+
+    # Run incrementally twice to prove idempotency (no duplicate rows)
+    _run_dbt([*dbt_base, "run"], env, dbt_project_dir)
+    _run_dbt([*dbt_base, "run"], env, dbt_project_dir)
+    _run_dbt([*dbt_base, "test"], env, dbt_project_dir)
 
     with duckdb.connect(str(duckdb_path), read_only=True) as con:
-        hourly_count = con.execute("SELECT COUNT(*) FROM mart_hourly_metrics").fetchone()[0]
+        staged_count = con.execute("SELECT COUNT(*) FROM stg_events").fetchone()[0]
+        hourly_rows = con.execute(
+            "SELECT COUNT(*), MIN(p99_value >= p95_value) FROM mart_hourly_metrics"
+        ).fetchone()
         anomaly_ids = [r[0] for r in con.execute("SELECT event_id FROM mart_anomalies").fetchall()]
 
-    assert hourly_count >= 1
+    assert staged_count == 26
+    assert hourly_rows[0] == 2
+    assert hourly_rows[1] is True
     assert "evt-anomaly" in anomaly_ids

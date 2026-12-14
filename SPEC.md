@@ -120,15 +120,21 @@ data/
 ## 5. OLAP & Anomaly Detection Design
 
 ### Aggregations
-- **Hourly (`mart_hourly_metrics`):** Grouped by `(dt, event_hour, source, event_type)` computing `event_count`, `avg_value`, `min_value`, `max_value`, `stddev_value`, `p95_value`.
-- **Daily (`mart_daily_metrics`):** Grouped by `(dt, source, event_type)` computing daily totals, spread, and percentiles.
+- **Staging (`stg_events`):** Incremental `delete+insert` model keyed by `event_id` with partition pruning (`WHERE dt >= MAX(dt)`) over Hive-partitioned `.json` or `.parquet` lakehouse files.
+- **Hourly (`mart_hourly_metrics`):** Incremental `delete+insert` model grouped by `(dt, event_hour, source, event_type)` computing `event_count`, `avg_value`, `min_value`, `max_value`, `stddev_value`, `p95_value`, and `p99_value`.
+- **Daily (`mart_daily_metrics`):** Grouped by `(dt, source, event_type)` computing daily totals, spread, and percentiles (`p95_value`, `p99_value`).
 
 ### Statistical Anomaly Detection (`mart_anomalies`)
-For each `(source, event_type)` cohort with sample count $n \ge 2$ and population/sample standard deviation $\sigma > 0$:
+For each `(source, event_type)` cohort with sample count $n \ge \text{MIN\_SAMPLES}$ (default `3`, configurable via `PULSELEDGER_MIN_SAMPLES` / `min_anomaly_samples`) and sample standard deviation $\sigma > 0$:
 
 $$z_i = \frac{x_i - \mu_{\text{cohort}}}{\sigma_{\text{cohort}}}$$
 
-Events where $|z_i| > 2.5$ (default threshold, configurable) are flagged with:
+Configurable parameters:
+- `z_score_threshold` / `PULSELEDGER_Z_THRESHOLD` (default `2.5`)
+- `min_anomaly_samples` / `PULSELEDGER_MIN_SAMPLES` (default `3`)
+- `anomaly_window_hours` / `--window-hours` (optional rolling lookback window)
+
+Events where $|z_i| > z_{\text{threshold}}$ are flagged with:
 - `z_score`
 - `baseline_mean`, `baseline_stddev`
 - `severity`: `'CRITICAL'` if $|z_i| \ge 4.0$, `'WARNING'` if $|z_i| > 2.5$
