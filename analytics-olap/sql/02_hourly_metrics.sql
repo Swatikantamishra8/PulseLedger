@@ -1,4 +1,4 @@
--- Hourly aggregations computed directly over partitioned NDJSON files.
+-- Hourly aggregations including P95 & P99 percentiles computed directly over partitioned NDJSON files.
 WITH raw_events AS (
     SELECT
         CAST(source AS VARCHAR) AS source,
@@ -23,7 +23,8 @@ SELECT
     MIN(value) AS min_value,
     MAX(value) AS max_value,
     ROUND(COALESCE(STDDEV_SAMP(value), 0.0), 4) AS stddev_value,
-    ROUND(QUANTILE_CONT(value, 0.95), 4) AS p95_value
+    ROUND(QUANTILE_CONT(value, 0.95), 4) AS p95_value,
+    ROUND(QUANTILE_CONT(value, 0.99), 4) AS p99_value
 FROM raw_events
 GROUP BY dt, event_hour, source, event_type
 ORDER BY event_hour DESC, source, event_type;

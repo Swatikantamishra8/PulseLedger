@@ -15,10 +15,11 @@ clean-targets:
 vars:
   z_score_threshold: 2.5
   min_anomaly_samples: 3
+  anomaly_window_hours: null
 
 models:
   pulseledger_analytics:
     staging:
-      +materialized: view
+      +materialized: incremental
     marts:
       +materialized: table

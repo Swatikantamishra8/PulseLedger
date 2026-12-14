@@ -2,12 +2,18 @@ version: 2
 
 models:
   - name: mart_hourly_metrics
-    description: "Hourly event aggregations per source and event_type"
+    description: "Hourly event aggregations per source and event_type including p95 and p99"
     columns:
       - name: event_count
         tests:
           - not_null
       - name: source
+        tests:
+          - not_null
+      - name: p95_value
+        tests:
+          - not_null
+      - name: p99_value
         tests:
           - not_null
 

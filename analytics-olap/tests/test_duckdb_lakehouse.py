@@ -74,6 +74,7 @@ def test_reads_hive_partitions_and_computes_aggregations(tmp_path: Path) -> None
     assert checkout_row["avg_value"] == 150.0
     assert checkout_row["min_value"] == 100.0
     assert checkout_row["max_value"] == 200.0
+    assert checkout_row["p99_value"] >= checkout_row["p95_value"] >= checkout_row["min_value"]
 
     daily = engine.daily_metrics()
     assert len(daily) == 2
